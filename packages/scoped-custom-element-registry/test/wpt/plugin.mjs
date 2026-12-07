@@ -110,6 +110,9 @@ export const wptPlugin = ({updateBaseline = false} = {}) => {
         context.path.endsWith('.html')
       ) {
         const html = markNullRegistryHosts(context.body);
+        // Note, `force` is false here; with FORCE_POLYFILL, the
+        // `forcePolyfill` plugin (see web-test-runner.config.js) forces the
+        // polyfill when it serves the polyfill's script.
         return {
           body:
             injectAtStart(html, polyfillScripts(polyfillPath, false, true)) +

@@ -3,7 +3,7 @@ export {};
 declare global {
   interface CustomElementRegistry {
     // https://html.spec.whatwg.org/multipage/custom-elements.html#dom-customelementregistry-initialize
-    initialize: (node: Node) => void;
+    initialize(node: Node): void;
   }
 
   // https://dom.spec.whatwg.org/#documentorshadowroot
@@ -14,17 +14,6 @@ declare global {
   // https://dom.spec.whatwg.org/#documentorshadowroot
   interface Document {
     readonly customElementRegistry: CustomElementRegistry | null;
-    // https://dom.spec.whatwg.org/#dom-document-createelement
-    createElement<K extends keyof HTMLElementTagNameMap>(
-      tagName: K,
-      options?: ElementCreationOptions
-    ): HTMLElementTagNameMap[K];
-    // https://dom.spec.whatwg.org/#dom-document-createelementns
-    createElementNS<K extends keyof HTMLElementTagNameMap>(
-      namespace: string | null,
-      tagName: K,
-      options?: ElementCreationOptions
-    ): HTMLElementTagNameMap[K];
     // https://dom.spec.whatwg.org/#dom-document-importnode
     importNode<T extends Node>(
       node: T,

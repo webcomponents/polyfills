@@ -313,6 +313,17 @@ describe('Registries kept when moved', () => {
   });
 });
 
+describe('Names the browser rejects', () => {
+  it("defining one doesn't stop later definitions from upgrading", () => {
+    // Note, valid by the spec, but rejected by some browsers (e.g. WebKit).
+    customElements.define(`${getTestTagName()}|`, class extends HTMLElement {});
+    const tagName = getTestTagName();
+    class Later extends HTMLElement {}
+    customElements.define(tagName, Later);
+    expect(document.createElement(tagName)).to.be.instanceOf(Later);
+  });
+});
+
 describe('Constructing with new', () => {
   it('an element constructed with new keeps the global registry when moved into a scoped root', () => {
     const tagName = getTestTagName();
@@ -852,6 +863,52 @@ describe('attributeChangedCallback', () => {
     element.removeAttribute('b');
     element.toggleAttribute('b');
     expect(log).to.deep.equal(['b', 'b', 'b']);
+  });
+});
+
+describe("Callbacks for changes an upgrade's constructor makes", () => {
+  it('an upgrade gets callbacks only for the attributes it had before', () => {
+    const tagName = getTestTagName();
+    const container = document.body.appendChild(document.createElement('div'));
+    container.innerHTML = `<${tagName} a="1"></${tagName}>`;
+    const calls = [];
+    customElements.define(
+      tagName,
+      class extends HTMLElement {
+        static observedAttributes = ['a', 'b'];
+        constructor() {
+          super();
+          this.setAttribute('b', '2');
+        }
+        attributeChangedCallback(name, oldValue, newValue) {
+          calls.push(`${name}:${oldValue}:${newValue}`);
+        }
+      }
+    );
+    expect(calls).to.deep.equal(['a:null:1']);
+    container.remove();
+  });
+
+  it("an upgrade whose constructor connects the element doesn't get connectedCallback", () => {
+    const tagName = getTestTagName();
+    const el = document.createElement(tagName);
+    let connected = 0;
+    customElements.define(
+      tagName,
+      class extends HTMLElement {
+        constructor() {
+          super();
+          document.body.append(this);
+        }
+        connectedCallback() {
+          connected++;
+        }
+      }
+    );
+    customElements.upgrade(el);
+    expect(el.isConnected).to.be.true;
+    expect(connected).to.equal(0);
+    el.remove();
   });
 });
 
@@ -1588,6 +1645,27 @@ describe('Declarative shadow roots via setHTMLUnsafe', () => {
   });
 });
 
+describe('attachShadow on a host with a declarative root', () => {
+  it('returns the declarative root, which keeps its registry', () => {
+    if (!Element.prototype.setHTMLUnsafe) {
+      return;
+    }
+    const container = document.createElement('div');
+    container.setHTMLUnsafe(
+      '<div><template shadowrootmode="open"><span></span></template></div>'
+    );
+    const host = container.firstChild;
+    const declarative = host.shadowRoot;
+    const root = host.attachShadow({
+      mode: 'open',
+      customElementRegistry: new CustomElementRegistry(),
+    });
+    expect(root).to.equal(declarative);
+    expect(root.childNodes.length).to.equal(0);
+    expect(root.customElementRegistry).to.equal(customElements);
+  });
+});
+
 describe('Elements in a null registry subtree', () => {
   // A parsed `customelementregistry` subtree, connected. Note, where the
   // browser has native support, it makes this null too, and elements it later
@@ -2006,6 +2084,24 @@ describe('Adoption', () => {
     ).to.throw(DOMException);
     expect(el.ownerDocument).to.equal(document);
     expect(el.customElementRegistry).to.equal(customElements);
+  });
+
+  it("inserting next to an element without a parent doesn't adopt the node", () => {
+    const detached = document.createElement('span');
+    const insertions = {
+      before: (node) => detached.before(node),
+      after: (node) => detached.after(node),
+      replaceWith: (node) => detached.replaceWith(node),
+      insertAdjacentElement: (node) =>
+        detached.insertAdjacentElement('beforebegin', node),
+    };
+    for (const [name, insert] of Object.entries(insertions)) {
+      const doc = inertDocument();
+      const el = doc.createElement('div');
+      insert(el);
+      expect(el.ownerDocument, name).to.equal(doc);
+      expect(el.customElementRegistry, name).to.be.null;
+    }
   });
 
   it('a null element adopted from an inert document gets the document registry', () => {

@@ -56,25 +56,19 @@ const {force} = polyfillWindow['CustomElementRegistryPolyfill'];
 
 // Whether the browser's native support is complete enough to use. Added
 // based on native issues noted via testing in Chrome/Webkit. Besides the
-// registry itself, a null registry must: be inherited by parsed children, be
-// set by the declarative attributes, and keep an element from being customized
-// with a global definition. Note, the last check defines a uniquely named
-// probe element in the global registry. Names the build doesn't know are
-// quoted so it doesn't rename them.
+// registry itself, a null registry must: keep an element from being
+// customized with a global definition, be inherited by parsed children, and be
+// set by the declarative attributes. Note, the first check defines a uniquely
+// named probe element in the global registry, so detection is skipped when
+// forced. Names the build doesn't know are quoted so it doesn't rename them.
 const detectNativeSupport = () => {
   const hasCustomElementRegistry = 'customElementRegistry' in Element.prototype;
   let hasNullCustomElementRegistry = false;
-  if (hasCustomElementRegistry) {
+  if (hasCustomElementRegistry && !force) {
     try {
       const nullOptions = {
         ['customElementRegistry']: (null as unknown) as CustomElementRegistry,
       };
-      const parent = document.createElement('div', nullOptions);
-      parent.innerHTML = '<span></span>';
-      const declarative = document.createElement('div');
-      (declarative as HTMLElement)['setHTMLUnsafe'](
-        '<div customelementregistry scopedcustomelementregistry></div>'
-      );
       const probeName = `polyfill-null-registry-probe-${Math.random()
         .toString(36)
         .slice(2)}`;
@@ -89,11 +83,24 @@ const detectNativeSupport = () => {
         (Probe as unknown) as CustomElementConstructor
       );
       const probe = document.createElement(probeName, nullOptions);
-      hasNullCustomElementRegistry =
-        (parent.firstChild as HTMLElement)['customElementRegistry'] === null &&
-        (declarative.firstChild as HTMLElement)['customElementRegistry'] ===
-          null &&
-        !probe.matches(':defined');
+      hasNullCustomElementRegistry = !probe.matches(':defined');
+      // Note, parsing throws on a page that enforces Trusted Types; the check
+      // above then decides.
+      try {
+        const parent = document.createElement('div', nullOptions);
+        parent.innerHTML = '<span></span>';
+        const declarative = document.createElement('div');
+        (declarative as HTMLElement)['setHTMLUnsafe'](
+          '<div customelementregistry scopedcustomelementregistry></div>'
+        );
+        hasNullCustomElementRegistry &&=
+          (parent.firstChild as HTMLElement)['customElementRegistry'] ===
+            null &&
+          (declarative.firstChild as HTMLElement)['customElementRegistry'] ===
+            null;
+      } catch (e) {
+        // squelch, Trusted Types
+      }
     } catch (e) {
       // squelch, unsupported browser
     }
@@ -462,9 +469,13 @@ type ParametersOf<
   };
 
   // Whether `value` is a constructor, without calling it.
+  // Note, as natively, without reading `value.prototype`.
   const isConstructor = (value: unknown) => {
+    if (typeof value !== 'function') {
+      return false;
+    }
     try {
-      Reflect.construct(String, [], value as Function);
+      new (new Proxy(value, {['construct']: () => ({})}) as new () => object)();
       return true;
     } catch {
       return false;
@@ -1051,7 +1062,7 @@ type ParametersOf<
         this: HTMLElement,
         ...args: ParametersOf<CustomHTMLElement['connectedCallback']>
       ) {
-        const definition = definitionForElement.get(this);
+        const definition = reactingDefinition(this);
         if (definition) {
           definition.connectedCallback?.apply(this, args);
         } else {
@@ -1070,7 +1081,7 @@ type ParametersOf<
         this: HTMLElement,
         ...args: ParametersOf<CustomHTMLElement['disconnectedCallback']>
       ) {
-        const definition = definitionForElement.get(this);
+        const definition = reactingDefinition(this);
         if (definition) {
           definition.disconnectedCallback?.apply(this, args);
         } else {
@@ -1089,7 +1100,7 @@ type ParametersOf<
       // reconnected instead. A move doesn't change whether an uncustomized
       // element is connected, so it needs nothing.
       ['connectedMoveCallback'](this: HTMLElement) {
-        const definition = definitionForElement.get(this);
+        const definition = reactingDefinition(this);
         if (!definition) {
           return;
         }
@@ -1107,7 +1118,7 @@ type ParametersOf<
       ) {
         // Note, its registry was already changed by the patched API that
         // adopted it (see `adoptRegistries`).
-        definitionForElement.get(this)?.adoptedCallback?.apply(this, args);
+        reactingDefinition(this)?.adoptedCallback?.apply(this, args);
       }
 
       // Form-associated custom elements lifecycle methods
@@ -1172,11 +1183,16 @@ type ParametersOf<
   );
   const defineStandInHere = (tagName: string, formAssociated: boolean) => {
     if (!nativeGet.call(nativeRegistry, tagName)) {
-      nativeDefine.call(
-        nativeRegistry,
-        tagName,
-        createStandInClass(formAssociated)
-      );
+      try {
+        nativeDefine.call(
+          nativeRegistry,
+          tagName,
+          createStandInClass(formAssociated)
+        );
+      } catch {
+        // Note, the browser may reject a name the spec allows (e.g. WebKit);
+        // the tag then has no stand-in in this window.
+      }
     }
   };
   const defineStandInEverywhere = (
@@ -1187,10 +1203,12 @@ type ParametersOf<
     for (const definer of standInDefiners) {
       try {
         if (definer.window.closed) {
-          throw new Error('closed');
+          standInDefiners.delete(definer);
+          continue;
         }
         definer.define(tagName, formAssociated);
       } catch {
+        // Note, a window that fails (e.g. one navigated elsewhere) is gone.
         standInDefiners.delete(definer);
       }
     }
@@ -1202,7 +1220,7 @@ type ParametersOf<
   // patching `setAttribute`, `removeAttribute` and `toggleAttribute` once,
   // calling the callback of the element's own definition.
   const observingDefinition = (element: Element, name: string) => {
-    const definition = definitionForElement.get(element as HTMLElement);
+    const definition = reactingDefinition(element);
     return definition?.attributeChangedCallback &&
       definition.observedAttributes.has(String(name).toLowerCase())
       ? definition
@@ -1283,6 +1301,14 @@ type ParametersOf<
     () => new WeakSet<HTMLElement>()
   );
 
+  // Elements whose constructor is running in an upgrade. As natively, they
+  // get no reactions until it returns (see `reactingDefinition`).
+  const upgrading = shared('upgrading', () => new WeakSet<HTMLElement>());
+  // The definition whose callbacks the element gets, if any.
+  const reactingDefinition = (element: Element) =>
+    upgrading.has(element as HTMLElement)
+      ? undefined
+      : definitionForElement.get(element as HTMLElement);
   // Elements which failed to upgrade, so are never customized again. Their
   // definition is removed (see `customize`), so they get no reactions.
   const failedElements = shared(
@@ -1309,7 +1335,7 @@ type ParametersOf<
   // The definition of an element customized with a form-associated class. As
   // natively, only such an element gets form callbacks and is a form control.
   const getFormAssociatedDefinition = (element: Element) => {
-    const definition = definitionForElement.get(element as HTMLElement);
+    const definition = reactingDefinition(element);
     return definition?.['formAssociated'] ? definition : undefined;
   };
 
@@ -1404,8 +1430,11 @@ type ParametersOf<
     try {
       return fn();
     } finally {
-      flushUpgrades(queue);
-      entryQueues.pop();
+      try {
+        flushUpgrades(queue);
+      } finally {
+        entryQueues.pop();
+      }
     }
   };
 
@@ -1457,19 +1486,26 @@ type ParametersOf<
   // As natively on upgrade, calls back for each observed attribute the element
   // has, in attribute order (the stand-in observes none, see
   // `patchAttributeMethod`).
+  // Note, `attributes` are the element's before its constructor ran (see
+  // `customize`).
   const invokeInitialAttributeCallbacks = (
     instance: CustomHTMLElement & HTMLElement,
-    definition: CustomElementDefinition
+    definition: CustomElementDefinition,
+    attributes: Array<{
+      localName: string;
+      value: string;
+      namespaceURI: string | null;
+    }>
   ) => {
-    for (const attr of Array.from(instance.attributes)) {
-      if (definition.observedAttributes.has(attr.localName)) {
+    for (const {localName, value, namespaceURI} of attributes) {
+      if (definition.observedAttributes.has(localName)) {
         invokeCallback(
           definition.attributeChangedCallback,
           instance,
-          attr.localName,
+          localName,
           null,
-          attr.value,
-          attr.namespaceURI
+          value,
+          namespaceURI
         );
       }
     }
@@ -1514,14 +1550,25 @@ type ParametersOf<
       currentQueue().add(instance);
       return;
     }
+    // Note, as natively, the initial callbacks are for the element as it was
+    // before the constructor ran, which itself gets none in an upgrade (see
+    // `upgrading`).
+    const attributes = definition.attributeChangedCallback
+      ? Array.from(instance.attributes, ({localName, value, namespaceURI}) => ({
+          localName,
+          value,
+          namespaceURI,
+        }))
+      : [];
+    const wasConnected = instance.isConnected;
     definitionForElement.set(instance, definition);
     const {elementClass} = definition;
     const previous = current.construction;
-    current.construction = {
-      instance,
-      elementClass,
-      isUpgrade: !constructedDirectly.has(instance),
-    };
+    const isUpgrade = !constructedDirectly.has(instance);
+    current.construction = {instance, elementClass, isUpgrade};
+    if (isUpgrade) {
+      upgrading.add(instance);
+    }
     try {
       // Note, as natively, an element with a shadow root can't upgrade to a
       // class that disables them.
@@ -1549,6 +1596,7 @@ type ParametersOf<
       throw e;
     } finally {
       current.construction = previous;
+      upgrading.delete(instance);
     }
     statesOf(internalsForElement.get(instance))?.delete(UNDEFINED_STATE);
     if (
@@ -1558,11 +1606,11 @@ type ParametersOf<
       current.excludableFormElementCount--;
     }
     if (definition.attributeChangedCallback) {
-      invokeInitialAttributeCallbacks(instance, definition);
+      invokeInitialAttributeCallbacks(instance, definition, attributes);
     }
     // Note, the stand-in's own connected callback ran before it was
     // customized, so the user's runs now.
-    if (instance.isConnected) {
+    if (wasConnected) {
       invokeCallback(definition.connectedCallback, instance);
     }
     // Note, as natively on upgrade, a form-associated element is told its
@@ -1667,14 +1715,18 @@ type ParametersOf<
     (registry as ShimmedCustomElementsRegistry | undefined)?._associate?.(
       this.ownerDocument
     );
+    const hadShadowRoot =
+      !!(getShadowRoot(this) ?? getShadowRootFromInternals(this)) ||
+      this.hasAttribute(DSD_HOST_ATTRIBUTE);
     const shadowRoot = nativeAttachShadow.call(
       this,
       nativeInit,
       ...(args as [])
     ) as ShadowRootWithSettableCustomElementRegistry;
-    // Note, for a host with the polyfill's declarative attribute, native
-    // returns its existing declarative root, emptied.
-    if (this.hasAttribute(DSD_HOST_ATTRIBUTE)) {
+    // Note, for a host with a declarative root (which a closed one is known
+    // to have by the polyfill's attribute), native returns that root,
+    // emptied, and as natively it keeps its registry.
+    if (hadShadowRoot) {
       getRegistry(shadowRoot);
       return shadowRoot;
     }
@@ -1914,6 +1966,9 @@ type ParametersOf<
           );
         }
         validateRegistry(optionsRegistry, this, 'importNode');
+        (optionsRegistry as
+          | ShimmedCustomElementsRegistry
+          | undefined)?._associate?.(this);
         // Note, the provided registry is used only as a fallback to set when
         // the imported node's registry is null.
         const fallbackRegistry = optionsRegistry ?? getRegistry(this);
@@ -1959,13 +2014,21 @@ type ParametersOf<
   // of the document's registry if it was global, or it's the adopted node
   // (whose parent is removed first) or in a document fragment; otherwise of
   // its parent's.
+  type AdoptionChanges = Array<
+    [
+      Node,
+      ShimmedCustomElementsRegistry | null | undefined,
+      ShimmedCustomElementsRegistry | null
+    ]
+  >;
   const effectiveGlobal = (registry: ShimmedCustomElementsRegistry | null) =>
     registry?._isScoped ? null : registry;
-  // Each change is noted in `previous`, so it can be undone.
+  // Each change is noted in `previous`, with the node's record and registry
+  // before it, so it can be undone.
   const adoptRegistries = (
     adopted: Node,
     documentRegistry: ShimmedCustomElementsRegistry | null,
-    previous: Array<[Node, ShimmedCustomElementsRegistry | null | undefined]>
+    previous: AdoptionChanges
   ) =>
     forEachInTree(
       adopted,
@@ -1992,12 +2055,9 @@ type ParametersOf<
           registry = effectiveGlobal(
             fromDocument ? documentRegistry : getRegistry(parent)
           );
-          // Note, the native move disconnects it after this, by which time
-          // its registry has changed.
-          oldRegistry?._stopWaitingForDefinition(node as HTMLElement);
         }
         if (registry !== undefined) {
-          previous.push([node, registryForNode.get(node)]);
+          previous.push([node, registryForNode.get(node), oldRegistry]);
           registryForNode.set(node, registry);
         }
       },
@@ -2006,7 +2066,10 @@ type ParametersOf<
 
   // Runs `fn`, which inserts or adopts `nodes` into `doc`, having first given
   // those from other documents their adopted registries (see
-  // `adoptRegistries`). If `fn` throws, the registries are restored.
+  // `adoptRegistries`). The registries of nodes `fn` didn't adopt, because it
+  // threw or did nothing (e.g. `before` on an element without a parent), are
+  // restored. Adopted elements stop waiting for a definition in their old
+  // registry.
   // Note, as natively, adopted elements upgrade when connected: stand-ins
   // via their `connectedCallback`, others when the browser constructs them.
   const withAdoption = <T>(
@@ -2014,9 +2077,7 @@ type ParametersOf<
     nodes: Array<unknown>,
     fn: () => T
   ): T => {
-    const previous: Array<
-      [Node, ShimmedCustomElementsRegistry | null | undefined]
-    > = [];
+    const previous: AdoptionChanges = [];
     for (const node of nodes) {
       // Note, a document can't be adopted (native throws).
       if (
@@ -2029,21 +2090,21 @@ type ParametersOf<
     }
     try {
       return fn();
-    } catch (e) {
+    } finally {
       for (let i = previous.length - 1; i >= 0; i--) {
-        const [node, registry] = previous[i];
-        // Note, a native method can adopt and then throw, e.g. `append` of a
-        // node from another document along with an invalid node.
+        const [node, record, oldRegistry] = previous[i];
+        // Note, a native method can also adopt and then throw, e.g. `append`
+        // of a node from another document along with an invalid node.
         if (node.ownerDocument === doc) {
-          continue;
-        }
-        if (registry === undefined) {
+          if (oldRegistry !== getRegistry(node)) {
+            oldRegistry?._stopWaitingForDefinition(node as HTMLElement);
+          }
+        } else if (record === undefined) {
           registryForNode.delete(node);
         } else {
-          registryForNode.set(node, registry);
+          registryForNode.set(node, record);
         }
       }
-      throw e;
     }
   };
   // A node without a record gets its registry from where it is (see
@@ -2724,8 +2785,8 @@ type ParametersOf<
       name: string
     ) => {
       const found = nativeNamedItem.call(collection, name);
-      if (found === null || found instanceof Element) {
-        return found && isFormControl(found) ? found : null;
+      if (found === null || (found as Node).nodeType === Node.ELEMENT_NODE) {
+        return found && isFormControl(found as Element) ? found : null;
       }
       const controls = controlsOf((found as unknown) as ArrayLike<Element>);
       return controls.length > 1 ? filteredView(found) : controls[0] ?? null;
