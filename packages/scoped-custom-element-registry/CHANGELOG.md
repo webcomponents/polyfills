@@ -60,7 +60,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Fixes [issue](https://github.com/webcomponents/polyfills/issues/613) with setting `shadowRoot.customElements` on Safari's native implementation
 - Errors thrown by constructors and callbacks are reported rather than thrown,
   and don't stop other elements from upgrading
 - `define` with an invalid name no longer leaves the registry in a bad state
@@ -120,6 +119,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Range.createContextualFragment` gives new elements a null context registry
 - A parsed element keeps its registry when moved or removed before anything
   needed it
+
+## [0.0.11] - 2026-11-18
+
+### Fixed
+
+- Fixes [issue](https://github.com/webcomponents/polyfills/issues/613) with setting `shadowRoot.customElements` on Safari's native implementation
 
 ## [0.0.10] - 2025-02-26
 
