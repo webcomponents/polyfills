@@ -25,7 +25,8 @@ jobs:
         run: npm run format && git diff --exit-code
 
   local:
-    runs-on: ubuntu-latest
+    # Note, Playwright doesn't yet support the ubuntu-latest image (26.04).
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
