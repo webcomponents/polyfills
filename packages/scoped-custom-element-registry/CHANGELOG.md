@@ -12,23 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- `define` no longer writes `formAssociated` onto the class; whether a tag is
-  form-associated is still fixed by its first definition
-- `element.constructor === HTMLElement` holds for elements whose prototype is
-  `HTMLElement.prototype`, including ones not yet customized
-- As natively, an upgrade's constructor can't construct its own class again
-  after calling `super()`; a direct construction (`createElement`, the main
-  parser) still can
-- `importNode` honors `selfOnly`, and rejects a null `customElementRegistry`
-  with a `TypeError`
-- `Range.createContextualFragment` in a template's context gives elements a
-  null registry
-- `HTMLElement`, and classes extending it, inherit the statics of `Element`
-  and `Node` (e.g. `ELEMENT_NODE`)
-
 ### Changed
 
 - Updated to latest [proposed spec](https://github.com/whatwg/html/issues/10854)
+- The polyfill does nothing where the browser's native support is complete,
+  unless `CustomElementRegistryPolyfill.force` is set
 - Elements are customized once their tree is known: at the end of the DOM call
   that created them, or, for the main document's parser, once inserted, before
   any script that follows them runs
@@ -39,13 +27,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   natively
 - `attachInternals` returns the element's single `ElementInternals`, and
   honors `disabledFeatures`
+- `define` no longer writes `formAssociated` onto the class; whether a tag is
+  form-associated is still fixed by its first definition
+- `element.constructor === HTMLElement` holds for elements whose prototype is
+  `HTMLElement.prototype`, including ones not yet customized
+- As natively, an upgrade's constructor can't construct its own class again
+  after calling `super()`; a direct construction (`createElement`, the main
+  parser) still can
 
 ### Added
 
-- customElements.initialize: sets registry on a DOM tree
-- document.createElement(NS): takes options with {customElementRegistry}
-- document.importNode: takes options with {selfOnly, customElementRegistry}
-- Node.customElementRegistry set to creating registry
+- `CustomElementRegistry.prototype.initialize`: sets the registry of a DOM tree
+- `createElement`, `createElementNS` and `importNode` take a
+  `customElementRegistry` option; `importNode` also takes `selfOnly`, reads its
+  options as WebIDL does, and rejects a null `customElementRegistry` with a
+  `TypeError`
+- `customElementRegistry` on elements, shadow roots and documents
 - Null registries: `customElementRegistry: null` options, and the
   `customelementregistry` / `scopedcustomelementregistry` attributes
 - Declarative shadow roots with a null registry, via
@@ -55,8 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   null registry attributes always handled by the polyfill
 - `:state(polyfill-undefined)` on elements the polyfill hasn't customized, for
   use with or instead of `:defined`
-- `Range.cloneContents`, `Range.createContextualFragment`, `Range.insertNode`
-  and `Range.surroundContents` respect registries
+- Registries are kept by `Range.cloneContents`, `Range.createContextualFragment`,
+  `Range.insertNode` and `Range.surroundContents`; by `Document`
+  `append`/`prepend`/`replaceChildren` and `CharacterData`
+  `before`/`after`/`replaceWith`; and by `textContent`, `innerText`,
+  `outerText` and `setHTML`
 
 ### Fixed
 
@@ -119,6 +119,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Range.createContextualFragment` gives new elements a null context registry
 - A parsed element keeps its registry when moved or removed before anything
   needed it
+- `HTMLElement`, and classes extending it, inherit the statics of `Element`
+  and `Node` (e.g. `ELEMENT_NODE`)
+- `new X()` gives the element the global registry
+- A registry argument that isn't a `CustomElementRegistry` throws a
+  `TypeError`
+- `define`, `get` and `whenDefined` convert the name to a string
+- An element is customized at most once; as natively, a failed upgrade clears
+  its definition, and a constructor that throws before `super()` leaves it an
+  `HTMLElement`
+- `attachInternals` throws for an element that isn't customized
+- Form callbacks run on upgrade, and only for form-associated elements
+- Initial `attributeChangedCallback`s run in attribute order
 
 ## [0.0.11] - 2026-11-18
 
